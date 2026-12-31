@@ -43,7 +43,7 @@ final class Appearance {
     private static void refresh(ServerPlayer player, boolean vanillaSelfRefresh) {
         ServerLevel level = player.level();
         PlayerList list = level.getServer().getPlayerList();
-        boolean clientMod = ServerPlayNetworking.canSend(player, ClientPresent.TYPE);
+        boolean clientMod = ServerPlayNetworking.canSend(player, CapeGlint.TYPE);
         boolean respawn = !clientMod && vanillaSelfRefresh;
 
         // 没装客户端模组又不重生时，不动本人的玩家信息，避免其客户端状态不同步

@@ -57,6 +57,16 @@ public final class CapeStore {
         }
     }
 
+    /** 外观所属账号（无连字符的 UUID）；解析失败返回 null。 */
+    public static String profileId(String value) {
+        try {
+            String json = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+            return JsonParser.parseString(json).getAsJsonObject().get("profileId").getAsString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     private static String url(JsonObject textures, String key) {
         return textures.has(key) ? textures.getAsJsonObject(key).get("url").getAsString() : null;
     }

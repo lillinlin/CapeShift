@@ -30,17 +30,3 @@ jobs:
         with:
           name: cape-rotator-${{ matrix.mc }}
           path: build/libs/*.jar
-      - name: probe (temporary)
-        if: always()
-        run: |
-          J=$(find ~/.gradle -name "minecraft-merged-deobf-${{ matrix.mc }}.jar" | head -1)
-          A=$(find ~/.gradle -name 'authlib-*.jar' | head -1)
-          P() { echo "@@ === $1"; javap -p -cp "$J:$A" "$1" | sed 's/^/@@ /'; }
-          P com.mojang.authlib.services.ServicesKeySet
-          P com.mojang.authlib.services.ServicesKeyInfo
-          P com.mojang.authlib.services.ServicesKeyType
-          echo "@@ === glint types"; javap -p -c -cp "$J" net.minecraft.client.renderer.rendertype.RenderTypes | grep -A25 -E 'RenderType (lambda\$static\$[0-9]+|entitySolidGlint)\(|lambda.*entitySolid' | grep -E 'RenderType|getstatic|ldc|invoke' | grep -iE -B3 -A8 'entity_solid_glint|entitySolidGlint|ENTITY_SOLID_GLINT' | sed 's/^/@@ /' | head -60
-          echo "@@ === equipment renderer"; javap -p -c -cp "$J" net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer | grep -E 'void renderLayers|Glint|submitModel|Uv|Foil|order' | sed 's/^/@@ /'
-          echo "@@ === particles"; javap -p -cp "$J" net.minecraft.server.level.ServerLevel | grep sendParticles | sed 's/^/@@ /'
-          echo "@@ === user"; javap -p -cp "$J" net.minecraft.client.User | sed 's/^/@@ /'
-          P net.minecraft.client.renderer.texture.UvMapping

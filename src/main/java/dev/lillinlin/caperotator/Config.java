@@ -12,6 +12,8 @@ public final class Config {
     public double intervalMinutes = 5;
     public boolean particles = true;
     public boolean sound = true;
+    /** 装了客户端模组的人能看到披风上的附魔光效 */
+    public boolean glint = true;
     /** 没装客户端模组的玩家是否重生以看到自己的新披风（会出现加载画面） */
     public boolean vanillaSelfRefresh = false;
 

@@ -3,6 +3,6 @@
   "package": "dev.lillinlin.caperotator.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": ["PlayerAccessor", "ChunkMapAccessor", "TrackedEntityInvoker"],
-  "client": ["AbstractClientPlayerMixin"],
+  "client": ["AbstractClientPlayerMixin", "CapeLayerMixin"],
   "injectors": { "defaultRequire": 1 }
 }
