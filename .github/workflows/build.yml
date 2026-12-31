@@ -10,8 +10,11 @@ jobs:
           - mc: "26.3"
             range: "26.3.x"
             api: "0.165.0+26.3"
+          - mc: "26.4"
+            range: "26.4"
+            api: "0.170.1+26.4.1"
           - mc: "26.4.1"
-            range: ">=26.4 <26.5"
+            range: "26.4.1"
             api: "0.170.1+26.4.1"
     steps:
       - uses: actions/checkout@v4
