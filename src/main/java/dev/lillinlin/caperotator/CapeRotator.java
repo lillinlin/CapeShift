@@ -53,8 +53,11 @@ public final class CapeRotator implements ModInitializer {
         PayloadTypeRegistry.clientboundPlay().register(CapeGlint.TYPE, CapeGlint.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(CapeUploadResult.TYPE, CapeUploadResult.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(CapeUpload.TYPE, CapeUpload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(CapeNameSync.TYPE, CapeNameSync.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(CapeUpload.TYPE,
                 (payload, context) -> upload(context.player(), payload));
+        ServerPlayNetworking.registerGlobalReceiver(CapeNameSync.TYPE,
+                (payload, context) -> syncCapeName(context.player(), payload));
         ServerLifecycleEvents.SERVER_STARTING.register(server -> load());
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> join(handler.getPlayer()));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -135,6 +138,14 @@ public final class CapeRotator implements ModInitializer {
         }
     }
 
+    private void syncCapeName(ServerPlayer player, CapeNameSync payload) {
+        try {
+            store.setName(player.getUUID(), payload.cape(), payload.name());
+        } catch (IOException e) {
+            LOG.warn("保存披风名称失败：{}", e.toString());
+        }
+    }
+
     private void upload(ServerPlayer player, CapeUpload upload) {
         UUID id = player.getUUID();
         long now = System.currentTimeMillis();
@@ -169,7 +180,7 @@ public final class CapeRotator implements ModInitializer {
             return;
         }
         try {
-            store.record(id, look);
+            store.record(id, look, upload.name());
             uploadResult(player, true, "已保存");
             if (!alreadyStored) {
                 int total = store.entry(id).looks.size();
@@ -208,8 +219,26 @@ public final class CapeRotator implements ModInitializer {
         CapeStore.Look look = Appearance.current(player);
         int total = store.entry(player.getUUID()).looks.size();
         int usable = look == null ? 0 : store.usable(player.getUUID(), look.skin()).size();
+        CapeStore.Entry entry = store.entry(player.getUUID());
         reply(context, "已收集 " + total + " 款，当前皮肤可轮换 " + usable + " 款，自动轮换："
-                + (store.entry(player.getUUID()).enabled ? "开" : "关"));
+                + (entry.enabled ? "开" : "关"));
+        if (total == 0) {
+            reply(context, "还没有保存任何披风。输入 /capecollect 开始收集。");
+        } else {
+            reply(context, "已保存披风名称：");
+            int index = 0;
+            StringBuilder line = new StringBuilder();
+            for (String cape : entry.looks.keySet()) {
+                String item = (index + 1) + ". " + store.name(entry, cape);
+                if (line.length() > 0) line.append("、");
+                line.append(item);
+                index++;
+                if (index % 3 == 0 || index == total) {
+                    reply(context, line.toString());
+                    line.setLength(0);
+                }
+            }
+        }
         return Command.SINGLE_SUCCESS;
     }
 

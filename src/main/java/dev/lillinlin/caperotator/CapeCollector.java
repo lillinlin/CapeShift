@@ -9,6 +9,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -34,6 +36,8 @@ final class CapeCollector {
     private static final int POLL_INTERVAL_SECONDS = 5;
     private static final int MAX_WAIT_SECONDS = 65;
     private static final int SERVER_ACK_TIMEOUT_SECONDS = 15;
+    private static final int MAX_HTTP_RETRIES = 10;
+    private static final int MAX_RETRY_DELAY_SECONDS = 60;
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15)).build();
@@ -96,6 +100,7 @@ final class CapeCollector {
                 }
                 JsonObject cape = pending.get(index);
                 String capeName = cape.has("alias") ? cape.get("alias").getAsString() : "披风";
+                if (capeName.length() > 128) capeName = capeName.substring(0, 128);
                 say("正在处理 " + (index + 1) + "/" + total + "：" + capeName);
                 setActive(token, cape.get("id").getAsString());
 
@@ -106,7 +111,7 @@ final class CapeCollector {
                     continue;
                 }
 
-                CapeUploadResult result = uploadAndConfirm(connection, look);
+                CapeUploadResult result = uploadAndConfirm(connection, look, capeName);
                 if (result.accepted()) {
                     done++;
                     say("服务器已确认保存 " + done + "/" + total);
@@ -124,6 +129,22 @@ final class CapeCollector {
         }
     }
 
+    private static void syncNames(ClientPacketListener connection, JsonObject profile) {
+        if (!ClientPlayNetworking.canSend(CapeNameSync.TYPE)
+                || !profile.has("capes") || !profile.get("capes").isJsonArray()) return;
+        Minecraft.getInstance().execute(() -> {
+            if (!connected(connection)) return;
+            for (JsonElement element : profile.getAsJsonArray("capes")) {
+                JsonObject cape = element.getAsJsonObject();
+                String url = cape.has("url") ? cape.get("url").getAsString() : null;
+                String name = cape.has("alias") ? cape.get("alias").getAsString() : null;
+                if (url != null && name != null && !name.isBlank()) {
+                    ClientPlayNetworking.send(new CapeNameSync(url, name.substring(0, Math.min(128, name.length()))));
+                }
+            }
+        });
+    }
+
     private static CapeStore.Look awaitSignedLook(ClientPacketListener connection, String uuid,
             String expected, int index, int total) throws Exception {
         int waited = 0;
@@ -136,9 +157,8 @@ final class CapeCollector {
             }
             if (!connected(connection)) return null;
 
-            HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(
-                    URI.create(SESSION + uuid + "?unsigned=false"))
-                    .timeout(Duration.ofSeconds(15)).build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendWithRetry(HttpRequest.newBuilder(
+                    URI.create(SESSION + uuid + "?unsigned=false")));
 
             if (response.statusCode() == 429) {
                 say("Mojang 暂时限制查询，稍后重试（" + index + "/" + total + "）");
@@ -173,15 +193,15 @@ final class CapeCollector {
         return null;
     }
 
-    private static CapeUploadResult uploadAndConfirm(ClientPacketListener connection, CapeStore.Look look)
-            throws Exception {
+    private static CapeUploadResult uploadAndConfirm(ClientPacketListener connection, CapeStore.Look look,
+            String capeName) throws Exception {
         CompletableFuture<CapeUploadResult> future = new CompletableFuture<>();
         if (!PENDING_UPLOAD.compareAndSet(null, future)) {
             throw new IllegalStateException("上一款披风的服务器确认尚未完成");
         }
         Minecraft.getInstance().execute(() -> {
             if (connected(connection) && ClientPlayNetworking.canSend(CapeUpload.TYPE)) {
-                ClientPlayNetworking.send(new CapeUpload(look.value(), look.signature()));
+                ClientPlayNetworking.send(new CapeUpload(look.value(), look.signature(), capeName));
             } else {
                 future.completeExceptionally(new IllegalStateException("游戏连接已断开"));
             }
@@ -244,19 +264,69 @@ final class CapeCollector {
         }
     }
 
-    private static HttpResponse<String> send(HttpRequest.Builder request) {
-        try {
-            HttpResponse<String> response = HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() / 100 != 2) {
-                throw new IllegalStateException("Mojang 接口返回 HTTP " + response.statusCode());
+    /**
+     * Mojang may rate-limit profile changes and session lookups. Retry 429/5xx
+     * with Retry-After (when supplied) and capped exponential backoff.
+     */
+    private static HttpResponse<String> sendWithRetry(HttpRequest.Builder request) {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                HttpResponse<String> response = HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
+                int status = response.statusCode();
+                if (status / 100 == 2) return response;
+                if ((status == 429 || status == 408 || status >= 500) && attempt < MAX_HTTP_RETRIES) {
+                    long delay = retryDelay(response, attempt);
+                    say("Mojang 接口暂时繁忙（HTTP " + status + "），" + delay
+                            + " 秒后自动重试，第 " + (attempt + 1) + "/" + MAX_HTTP_RETRIES + " 次");
+                    sleepRetry(delay);
+                    continue;
+                }
+                throw new IllegalStateException("Mojang 接口返回 HTTP " + status
+                        + (status == 429 ? "；已达到自动重试上限，请稍后重新输入 /capecollect" : ""));
+            } catch (IOException e) {
+                if (attempt >= MAX_HTTP_RETRIES) {
+                    throw new IllegalStateException("连接 Mojang 接口失败，已达到自动重试上限；稍后可重新输入 /capecollect", e);
+                }
+                long delay = Math.min(MAX_RETRY_DELAY_SECONDS, 2L << Math.min(attempt, 5));
+                say("连接 Mojang 接口失败，" + delay + " 秒后自动重试（" + (attempt + 1)
+                        + "/" + MAX_HTTP_RETRIES + "）");
+                sleepRetry(delay);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("收集被中断");
             }
-            return response;
-        } catch (IOException e) {
-            throw new IllegalStateException("无法连接 Mojang 接口", e);
+        }
+    }
+
+    private static long retryDelay(HttpResponse<?> response, int attempt) {
+        String header = response.headers().firstValue("Retry-After").orElse(null);
+        if (header != null) {
+            try {
+                return Math.max(1, Math.min(300, Long.parseLong(header.trim())));
+            } catch (NumberFormatException ignored) {
+                try {
+                    long seconds = ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME)
+                            .toEpochSecond() - java.time.Instant.now().getEpochSecond();
+                    if (seconds > 0) return Math.min(300, seconds);
+                } catch (RuntimeException ignoredDate) {
+                    // Fall through to exponential backoff for malformed headers.
+                }
+            }
+        }
+        return Math.min(MAX_RETRY_DELAY_SECONDS, 2L << Math.min(attempt, 5));
+    }
+
+    private static void sleepRetry(long seconds) {
+        try {
+            Thread.sleep(seconds * 1000L);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("收集被中断");
         }
+    }
+
+    private static HttpResponse<String> send(HttpRequest.Builder request) {
+        return sendWithRetry(request);
     }
 
     private static String texture(String url) {
