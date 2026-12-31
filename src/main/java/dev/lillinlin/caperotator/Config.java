@@ -10,7 +10,6 @@ public final class Config {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public double intervalMinutes = 5;
-    public boolean particles = true;
     public boolean sound = true;
     /** 装了客户端模组的人能看到披风上的附魔光效 */
     public boolean glint = true;
@@ -26,7 +25,6 @@ public final class Config {
             Files.createDirectories(file.getParent());
             Files.writeString(file, GSON.toJson(config));
         }
-        // 下限 30 秒，避免频繁刷新外观
         if (!(config.intervalMinutes >= 0.5)) config.intervalMinutes = 0.5;
         return config;
     }
