@@ -90,8 +90,17 @@ public final class CapeStore {
         return isNew;
     }
 
+    public void setName(UUID id, String cape, String name) throws IOException {
+        if (cape == null || name == null || name.isBlank()) return;
+        Entry entry = entry(id);
+        if (!entry.looks.containsKey(cape)) return;
+        if (entry.names == null) entry.names = new LinkedHashMap<>();
+        entry.names.put(cape, name.strip());
+        save();
+    }
+
     public String name(Entry entry, String cape) {
-        String name = entry.names.get(cape);
+        String name = entry.names == null ? null : entry.names.get(cape);
         if (name != null && !name.isBlank()) return name;
         String path = cape.substring(cape.lastIndexOf('/') + 1);
         return "未知名称（" + path.substring(0, Math.min(8, path.length())) + "）";
