@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "caperotator",
+  "version": "${version}",
+  "name": "Cape Rotator",
+  "description": "Server-side rotation of the capes a player has worn.",
+  "environment": "*",
+  "entrypoints": { "main": ["dev.lillinlin.caperotator.CapeRotator"] },
+  "mixins": ["caperotator.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "fabric-api": "*",
+    "minecraft": "${mc}",
+    "java": ">=25"
+  }
+}
