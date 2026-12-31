@@ -11,6 +11,10 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -26,13 +30,16 @@ final class CapeCollector {
     private static final Logger LOG = LoggerFactory.getLogger("caperotator");
     private static final String API = "https://api.minecraftservices.com/minecraft/profile";
     private static final String SESSION = "https://sessionserver.mojang.com/session/minecraft/profile/";
-    /** 同一账号的签名外观大约每分钟只能查一次 */
-    private static final int QUERY_GAP_SECONDS = 65;
+    private static final int FIRST_POLL_SECONDS = 3;
+    private static final int POLL_INTERVAL_SECONDS = 5;
+    private static final int MAX_WAIT_SECONDS = 65;
+    private static final int SERVER_ACK_TIMEOUT_SECONDS = 15;
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15)).build();
+    private static final AtomicReference<CompletableFuture<CapeUploadResult>> PENDING_UPLOAD =
+            new AtomicReference<>();
     private static volatile boolean running;
-    /** 需要恢复原披风时非空 */
     private static Runnable restore;
 
     static void start() {
@@ -55,84 +62,159 @@ final class CapeCollector {
     }
 
     private static void collect(ClientPacketListener connection, String token, String uuid) {
+        int done = 0;
+        int total = 0;
         try {
             JsonObject profile = json(authorized(token, API).GET());
             String original = null;
             List<JsonObject> pending = new ArrayList<>();
-            for (JsonElement element : profile.getAsJsonArray("capes")) {
-                JsonObject cape = element.getAsJsonObject();
-                // 当前戴着的这款在进服时已经记录
-                if ("ACTIVE".equals(cape.get("state").getAsString())) original = cape.get("id").getAsString();
-                else pending.add(cape);
+            if (profile.has("capes") && profile.get("capes").isJsonArray()) {
+                for (JsonElement element : profile.getAsJsonArray("capes")) {
+                    JsonObject cape = element.getAsJsonObject();
+                    if ("ACTIVE".equals(cape.get("state").getAsString())) {
+                        original = cape.get("id").getAsString();
+                    } else {
+                        pending.add(cape);
+                    }
+                }
             }
+            total = pending.size();
             if (pending.isEmpty()) {
                 say("没有其他需要收集的披风");
                 return;
             }
-            say("开始收集 " + pending.size() + " 款披风，约需 " + (pending.size() * QUERY_GAP_SECONDS / 60 + 1)
-                    + " 分钟，期间请不要退出游戏或改皮肤");
+            say("找到 " + total + " 款待收集披风。现在会更频繁检查 Mojang 签名缓存，实际速度取决于 Mojang 更新速度");
             String previous = original;
             synchronized (CapeCollector.class) {
                 restore = () -> setActive(token, previous);
             }
-            int done = 0;
-            for (JsonObject cape : pending) {
-                if (!connected(connection)) return;
+
+            for (int index = 0; index < pending.size(); index++) {
+                if (!connected(connection)) {
+                    say("连接已断开，收集提前结束");
+                    return;
+                }
+                JsonObject cape = pending.get(index);
+                String capeName = cape.has("alias") ? cape.get("alias").getAsString() : "披风";
+                say("正在处理 " + (index + 1) + "/" + total + "：" + capeName);
                 setActive(token, cape.get("id").getAsString());
-                if (upload(connection, uuid, texture(cape.get("url").getAsString()))) {
+
+                CapeStore.Look look = awaitSignedLook(connection, uuid,
+                        texture(cape.get("url").getAsString()), index + 1, total);
+                if (look == null) {
+                    say("第 " + (index + 1) + "/" + total + " 款未能取得匹配的 Mojang 签名，跳过");
+                    continue;
+                }
+
+                CapeUploadResult result = uploadAndConfirm(connection, look);
+                if (result.accepted()) {
                     done++;
-                    say("已收集 " + done + "/" + pending.size());
+                    say("服务器已确认保存 " + done + "/" + total);
+                } else {
+                    say("服务器未保存第 " + (index + 1) + "/" + total + " 款：" + result.message());
                 }
             }
-            say("收集完成，成功 " + done + "/" + pending.size() + " 款");
+            say("收集结束：服务器确认保存 " + done + "/" + total + " 款");
         } catch (Exception e) {
-            LOG.warn("收集披风失败", e);
-            say("收集失败：" + e.getMessage());
+            LOG.warn("收集披风失败：{}", e.toString());
+            say("收集失败：" + safeMessage(e));
         } finally {
             restoreNow();
             running = false;
         }
     }
 
-    /** 恢复收集前的披风；游戏退出时也会调用。 */
+    private static CapeStore.Look awaitSignedLook(ClientPacketListener connection, String uuid,
+            String expected, int index, int total) throws Exception {
+        int waited = 0;
+        while (waited <= MAX_WAIT_SECONDS) {
+            int sleep = waited == 0 ? FIRST_POLL_SECONDS : POLL_INTERVAL_SECONDS;
+            if (waited + sleep > MAX_WAIT_SECONDS) sleep = MAX_WAIT_SECONDS - waited;
+            if (sleep > 0) {
+                Thread.sleep(sleep * 1000L);
+                waited += sleep;
+            }
+            if (!connected(connection)) return null;
+
+            HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(
+                    URI.create(SESSION + uuid + "?unsigned=false"))
+                    .timeout(Duration.ofSeconds(15)).build(), HttpResponse.BodyHandlers.ofString());
+
+            if (response.statusCode() == 429) {
+                say("Mojang 暂时限制查询，稍后重试（" + index + "/" + total + "）");
+                Thread.sleep(POLL_INTERVAL_SECONDS * 1000L);
+                waited += POLL_INTERVAL_SECONDS;
+                continue;
+            }
+            if (response.statusCode() != 200) {
+                if (waited % 15 < POLL_INTERVAL_SECONDS) {
+                    say("等待 Mojang 签名更新（" + index + "/" + total + "，" + waited + " 秒）");
+                }
+                continue;
+            }
+
+            JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
+            if (body.has("properties") && body.get("properties").isJsonArray()) {
+                for (JsonElement element : body.getAsJsonArray("properties")) {
+                    JsonObject property = element.getAsJsonObject();
+                    if (!"textures".equals(property.get("name").getAsString())) continue;
+                    String value = property.get("value").getAsString();
+                    String signature = property.get("signature").getAsString();
+                    CapeStore.Look look = CapeStore.decode(value, signature);
+                    if (look != null && look.cape() != null && texture(look.cape()).equals(expected)) {
+                        return look;
+                    }
+                }
+            }
+            if (waited % 15 < POLL_INTERVAL_SECONDS) {
+                say("等待 Mojang 签名更新（" + index + "/" + total + "，" + waited + " 秒）");
+            }
+        }
+        return null;
+    }
+
+    private static CapeUploadResult uploadAndConfirm(ClientPacketListener connection, CapeStore.Look look)
+            throws Exception {
+        CompletableFuture<CapeUploadResult> future = new CompletableFuture<>();
+        if (!PENDING_UPLOAD.compareAndSet(null, future)) {
+            throw new IllegalStateException("上一款披风的服务器确认尚未完成");
+        }
+        Minecraft.getInstance().execute(() -> {
+            if (connected(connection) && ClientPlayNetworking.canSend(CapeUpload.TYPE)) {
+                ClientPlayNetworking.send(new CapeUpload(look.value(), look.signature()));
+            } else {
+                future.completeExceptionally(new IllegalStateException("游戏连接已断开"));
+            }
+        });
+        try {
+            return future.get(SERVER_ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            throw new IllegalStateException("等待服务器保存确认超时", e);
+        } finally {
+            PENDING_UPLOAD.compareAndSet(future, null);
+        }
+    }
+
+    static void receiveUploadResult(CapeUploadResult result) {
+        CompletableFuture<CapeUploadResult> future = PENDING_UPLOAD.get();
+        if (future != null) future.complete(result);
+    }
+
+    static void connectionClosed() {
+        CompletableFuture<CapeUploadResult> future = PENDING_UPLOAD.get();
+        if (future != null) future.completeExceptionally(
+                new IllegalStateException("游戏连接已断开"));
+    }
+
     static synchronized void restoreNow() {
         if (restore == null) return;
         try {
             restore.run();
         } catch (RuntimeException e) {
-            LOG.warn("恢复原披风失败", e);
+            LOG.warn("恢复原披风失败：{}", e.toString());
             say("恢复原披风失败，请到启动器或官网手动换回");
         }
         restore = null;
-    }
-
-    private static boolean upload(ClientPacketListener connection, String uuid, String expected)
-            throws Exception {
-        for (int attempt = 0; attempt < 3; attempt++) {
-            for (int second = 0; second < QUERY_GAP_SECONDS; second++) {
-                if (!connected(connection)) return false;
-                Thread.sleep(1000);
-            }
-            HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(
-                    URI.create(SESSION + uuid + "?unsigned=false")).timeout(Duration.ofSeconds(15)).build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) continue;
-            JsonObject body = JsonParser.parseString(response.body()).getAsJsonObject();
-            for (JsonElement element : body.getAsJsonArray("properties")) {
-                JsonObject property = element.getAsJsonObject();
-                if (!"textures".equals(property.get("name").getAsString())) continue;
-                String value = property.get("value").getAsString();
-                String signature = property.get("signature").getAsString();
-                CapeStore.Look look = CapeStore.decode(value, signature);
-                // Mojang 有缓存，拿到的还是旧披风就再等一轮
-                if (look == null || look.cape() == null || !texture(look.cape()).equals(expected)) continue;
-                Minecraft.getInstance().execute(() -> {
-                    if (connected(connection)) ClientPlayNetworking.send(new CapeUpload(value, signature));
-                });
-                return true;
-            }
-        }
-        return false;
     }
 
     private static void setActive(String token, String capeId) {
@@ -145,7 +227,7 @@ final class CapeCollector {
             request.header("Content-Type", "application/json")
                     .PUT(HttpRequest.BodyPublishers.ofString(body.toString()));
         }
-        json(request);
+        send(request);
     }
 
     private static HttpRequest.Builder authorized(String token, String url) {
@@ -154,17 +236,26 @@ final class CapeCollector {
     }
 
     private static JsonObject json(HttpRequest.Builder request) {
+        HttpResponse<String> response = send(request);
+        try {
+            return JsonParser.parseString(response.body()).getAsJsonObject();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Mojang 接口返回了无法解析的数据");
+        }
+    }
+
+    private static HttpResponse<String> send(HttpRequest.Builder request) {
         try {
             HttpResponse<String> response = HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() / 100 != 2) {
-                throw new IllegalStateException("Mojang 接口返回 " + response.statusCode());
+                throw new IllegalStateException("Mojang 接口返回 HTTP " + response.statusCode());
             }
-            return JsonParser.parseString(response.body()).getAsJsonObject();
+            return response;
         } catch (IOException e) {
             throw new IllegalStateException("无法连接 Mojang 接口", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("收集被中断", e);
+            throw new IllegalStateException("收集被中断");
         }
     }
 
@@ -174,6 +265,10 @@ final class CapeCollector {
 
     private static boolean connected(ClientPacketListener connection) {
         return Minecraft.getInstance().getConnection() == connection;
+    }
+
+    private static String safeMessage(Exception e) {
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     }
 
     private static void say(String text) {

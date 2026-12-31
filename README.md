@@ -13,17 +13,21 @@
 `mods/` 里放本 jar 和对应版本的 Fabric API。服务器需 `online-mode=true`。
 
 ## 收集披风
-- **装了客户端模组**：进服后输入 `/capecollect`。模组逐款换上你账号里的披风并上传签名外观，完成后换回原来那款。每款约 1 分钟。登录令牌只发给 Mojang，不会发给服务器。
+- **装了客户端模组**：进服后输入 `/capecollect`。模组逐款激活账号拥有的披风，轮询 Mojang 签名缓存，拿到与目标披风匹配的官方签名后上传；服务器确认保存后才计入成功。完成后恢复收集前的披风。登录令牌只发给 Mojang，不会发给服务器。
 - **原版客户端**：戴一款披风进服即被记录；换另一款后重启游戏再进服，重复直到收集完。
 
-换皮肤后需重新收集。
+收集速度取决于 Mojang 更新签名缓存的速度。客户端会在切换后较快开始检查，并每隔数秒重试；如果 Mojang 仍返回旧披风，就必须等待缓存更新。换皮肤后需重新收集。
+
+## 自动轮换和玩家开关
+- `/cape list`：查看自己已收集的披风数量、当前皮肤可用数量和自动轮换状态。
+- `/cape toggle`：**所有玩家都可以使用，不需要 OP**；只切换自己的自动轮换开关，设置会保存。
+- `/cape next`：手动切换自己的披风，即使关闭了自动轮换也可以使用。
+- `/cape reload`：管理员重载配置。
 
 ## 切换效果
-附魔符文向背后汇聚（所有人可见）；装了客户端模组的人还能看到披风上的附魔光效。鞘翅暂无光效。
+切换时保留客户端可见的紫色附魔光效，不再生成附魔符文粒子。鞘翅暂无光效。
 
-命令：`/cape list`、`/cape next`、`/cape toggle`、`/cape reload`（管理员）。
-
-配置 `config/caperotator/config.json`：`intervalMinutes`（默认 5，最小 0.5）、`particles`、`sound`、`glint`、`vanillaSelfRefresh`（默认 false）。
+配置 `config/caperotator/config.json`：`intervalMinutes`（默认 5，最小 0.5）、`sound`、`glint`、`vanillaSelfRefresh`（默认 false）。旧配置里的 `particles` 字段会被忽略。
 
 ## 编译
-推送到 GitHub 后由 Actions 产出26.3、26.4、26.4.1 三个版本的 jar。本地编译需要 Java 25：`gradle build`（默认 26.4.1）。
+推送到 GitHub 后由 Actions 产出 26.3、26.4、26.4.1 三个版本的 jar。本地编译需要 Java 25：`gradle build`（默认 26.4.1）。
