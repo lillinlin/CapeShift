@@ -21,4 +21,4 @@
 配置 `config/caperotator/config.json`：`intervalMinutes`（默认 5，最小 0.5）、`particles`、`sound`、`vanillaSelfRefresh`（默认 false）。
 
 ## 编译
-推送到 GitHub 后由 Actions 产出两个版本的 jar。本地编译需要 Java 25：`gradle build`（默认 26.4.1）。
+推送到 GitHub 后由 Actions 产出26.3、26.4、26.4.1 三个版本的 jar。本地编译需要 Java 25：`gradle build`（默认 26.4.1）。
