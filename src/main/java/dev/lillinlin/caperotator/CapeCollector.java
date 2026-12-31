@@ -200,6 +200,12 @@ final class CapeCollector {
         if (future != null) future.complete(result);
     }
 
+    static void connectionClosed() {
+        CompletableFuture<CapeUploadResult> future = PENDING_UPLOAD.get();
+        if (future != null) future.completeExceptionally(
+                new IllegalStateException("游戏连接已断开"));
+    }
+
     static synchronized void restoreNow() {
         if (restore == null) return;
         try {
