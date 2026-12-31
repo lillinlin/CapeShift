@@ -21,6 +21,9 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permission;
+import net.minecraft.server.permissions.PermissionCheck;
+import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import org.slf4j.Logger;
@@ -54,7 +57,8 @@ public final class CapeRotator implements ModInitializer {
                         .then(Commands.literal("next").executes(this::next))
                         .then(Commands.literal("toggle").executes(this::toggle))
                         .then(Commands.literal("reload")
-                                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                                .requires(Commands.hasPermission(new PermissionCheck.Require(
+                                        new Permission.HasCommandLevel(PermissionLevel.GAMEMASTERS))))
                                 .executes(context -> {
                                     load();
                                     countdown.replaceAll((id, t) -> config.intervalTicks());
