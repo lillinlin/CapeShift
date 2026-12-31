@@ -26,6 +26,8 @@ public final class CapeStore {
     public static final class Entry {
         public boolean enabled = true;
         public Map<String, Look> looks = new LinkedHashMap<>();
+        /** Display aliases keyed by the cape texture URL. Missing entries are compatible with older saves. */
+        public Map<String, String> names = new LinkedHashMap<>();
     }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -73,10 +75,26 @@ public final class CapeStore {
 
     /** 返回 true 表示收集到了一款新披风。同一款披风用最新的外观覆盖。 */
     public boolean record(UUID id, Look look) throws IOException {
+        return record(id, look, null);
+    }
+
+    /** Save a display name when it is known; old records without names remain valid. */
+    public boolean record(UUID id, Look look, String name) throws IOException {
         if (look == null || look.cape() == null) return false;
-        boolean isNew = entry(id).looks.put(look.cape(), look) == null;
+        Entry entry = entry(id);
+        boolean isNew = entry.looks.put(look.cape(), look) == null;
+        if (name != null && !name.isBlank()) {
+            entry.names.put(look.cape(), name.strip());
+        }
         save();
         return isNew;
+    }
+
+    public String name(Entry entry, String cape) {
+        String name = entry.names.get(cape);
+        if (name != null && !name.isBlank()) return name;
+        String path = cape.substring(cape.lastIndexOf('/') + 1);
+        return "未知名称（" + path.substring(0, Math.min(8, path.length())) + "）";
     }
 
     /** 只用与当前皮肤一致的记录，避免轮换时把皮肤换回旧的。 */
