@@ -1,31 +1,24 @@
-# Cape Rotator（Fabric 服务端模组）
+# Cape Rotator（Fabric 模组，26.3 – 26.4.1）
 
-状态：0.1.0，**尚未编译、尚未进游戏测试**。
+定时在玩家戴过的披风之间随机切换。服务端单装即可运行；客户端也装时，佩戴者自己能无加载画面地看到变化。
 
-## 编译
-需要 Java 25。
-- GitHub：把本目录推到仓库，Actions 的 build 任务会产出 26.3 和 26.4.1 两个 jar。
-- 本机或 VPS（需安装较新的 Gradle）：
-  - 26.4 / 26.4.1：`gradle build`
-  - 26.3：`gradle build -Pminecraft_version=26.3 -Pminecraft_range=26.3.x -Pfabric_api_version=0.165.0+26.3`
-- 产物在 `build/libs/`。
+## 谁能看到什么
+| 佩戴者 | 其他玩家 | 佩戴者自己 |
+|---|---|---|
+| 客户端装了模组（含单人 / 局域网房主） | 立即看到 | 立即看到，无加载画面 |
+| 原版客户端 | 立即看到 | 默认看不到 |
+| 原版客户端 + `vanillaSelfRefresh: true` | 立即看到 | 能看到，每次切换有加载画面 |
 
 ## 安装
-服务端放入 `mods/`：本 jar 和对应版本的 Fabric API。`online-mode=true`。玩家无需安装任何东西。
+`mods/` 里放本 jar 和对应版本的 Fabric API。服务器需 `online-mode=true`。
 
 ## 使用
-1. 玩家戴一款披风进服，即被记录。
-2. 在启动器或官网换另一款，重新进服。重复直到收集完。
-3. 之后自动随机轮换。换皮肤后需重新收集。
+1. 戴一款披风进服，即被记录。
+2. 换另一款后重启游戏再进服，重复直到收集完。换皮肤后需重新收集。
 
 命令：`/cape list`、`/cape next`、`/cape toggle`、`/cape reload`（管理员）。
 
-配置 `config/caperotator/config.json`：`intervalMinutes`（默认 5，最小 0.5）、`particles`、`sound`。
+配置 `config/caperotator/config.json`：`intervalMinutes`（默认 5，最小 0.5）、`particles`、`sound`、`vanillaSelfRefresh`（默认 false）。
 
-## 测试清单
-- [ ] 两个版本编译通过
-- [ ] 本人按 F5、其他玩家都能看到新披风和鞘翅
-- [ ] 切换后区块、背包、经验、药水效果、权限正常
-- [ ] 切换时自己屏幕的闪烁是否可接受
-- [ ] 切换后聊天和 Tab 列表正常
-- [ ] 骑乘、滑翔、打开箱子时不切换
+## 编译
+推送到 GitHub 后由 Actions 产出两个版本的 jar。本地编译需要 Java 25：`gradle build`（默认 26.4.1）。

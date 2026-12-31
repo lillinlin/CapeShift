@@ -5,7 +5,10 @@
   "name": "Cape Rotator",
   "description": "Server-side rotation of the capes a player has worn.",
   "environment": "*",
-  "entrypoints": { "main": ["dev.lillinlin.caperotator.CapeRotator"] },
+  "entrypoints": {
+    "main": ["dev.lillinlin.caperotator.CapeRotator"],
+    "client": ["dev.lillinlin.caperotator.CapeRotatorClient"]
+  },
   "mixins": ["caperotator.mixins.json"],
   "depends": {
     "fabricloader": ">=0.20.0",

@@ -27,3 +27,12 @@ jobs:
         with:
           name: cape-rotator-${{ matrix.mc }}
           path: build/libs/*.jar
+      - name: verify names (temporary)
+        run: |
+          for jar in $(find ~/.gradle .gradle -name '*.jar' | grep -i minecraft); do
+            if unzip -l "$jar" | grep -q 'net/minecraft/client/player/AbstractClientPlayer.class'; then break; fi
+          done
+          echo "JAR=$jar"
+          javap -p -cp "$jar" net.minecraft.client.player.AbstractClientPlayer | grep -i playerinfo
+          javap -p -cp "$jar" net.minecraft.server.level.ChunkMap | grep -i entityMap
+          javap -p -cp "$jar" 'net.minecraft.server.level.ChunkMap$TrackedEntity' | grep -E 'removePlayer|updatePlayer'

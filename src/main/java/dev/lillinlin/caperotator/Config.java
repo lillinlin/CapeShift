@@ -12,6 +12,8 @@ public final class Config {
     public double intervalMinutes = 5;
     public boolean particles = true;
     public boolean sound = true;
+    /** 没装客户端模组的玩家是否重生以看到自己的新披风（会出现加载画面） */
+    public boolean vanillaSelfRefresh = false;
 
     static Config load(Path file) throws IOException {
         Config config = new Config();
