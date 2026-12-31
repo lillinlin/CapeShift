@@ -23,7 +23,6 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -37,17 +36,13 @@ import org.slf4j.LoggerFactory;
 
 public final class CapeRotator implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("caperotator");
-    private static final int FADE_OUT = 30; // 切换前粒子渐强
-    private static final int FADE_IN = 20;  // 切换后粒子渐弱
+    private static final int FADE_OUT = 30;
     private static final int MAX_CAPES = 200;
 
     private final Path dir = FabricLoader.getInstance().getConfigDir().resolve("caperotator");
     private final Random random = new Random();
-    /** 距离下次切换的剩余 tick */
     private final Map<UUID, Integer> countdown = new HashMap<>();
-    private final Map<UUID, Integer> fadeIn = new HashMap<>();
     private final Map<UUID, Long> lastUpload = new HashMap<>();
-    /** 执行了 /cape next、等待过渡动画结束的玩家（即使关闭了自动轮换也要换） */
     private final Set<UUID> requested = new HashSet<>();
     private Config config = new Config();
     private CapeStore store;
@@ -55,6 +50,7 @@ public final class CapeRotator implements ModInitializer {
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.clientboundPlay().register(CapeGlint.TYPE, CapeGlint.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(CapeUploadResult.TYPE, CapeUploadResult.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(CapeUpload.TYPE, CapeUpload.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(CapeUpload.TYPE,
                 (payload, context) -> upload(context.player(), payload));
@@ -62,8 +58,8 @@ public final class CapeRotator implements ModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> join(handler.getPlayer()));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             countdown.remove(handler.getPlayer().getUUID());
-            fadeIn.remove(handler.getPlayer().getUUID());
             requested.remove(handler.getPlayer().getUUID());
+            lastUpload.remove(handler.getPlayer().getUUID());
         });
         ServerTickEvents.END_SERVER_TICK.register(this::tick);
         CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> dispatcher.register(
@@ -100,22 +96,14 @@ public final class CapeRotator implements ModInitializer {
     private void tick(MinecraftServer server) {
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             UUID id = player.getUUID();
-            Integer after = fadeIn.get(id);
-            if (after != null) {
-                effect(player, after, FADE_IN);
-                if (after <= 1) fadeIn.remove(id); else fadeIn.put(id, after - 1);
-            }
-
             if (!store.entry(id).enabled && !requested.contains(id)) continue;
             int left = countdown.getOrDefault(id, config.intervalTicks()) - 1;
-            if (left <= FADE_OUT && left > 0
-                    && store.pick(id, Appearance.current(player), random) != null) {
-                if (left == FADE_OUT) glint(player, FADE_OUT + FADE_IN);
-                effect(player, FADE_OUT - left + 1, FADE_OUT);
+            if (left == FADE_OUT && store.pick(id, Appearance.current(player), random) != null) {
+                glint(player, FADE_OUT);
             }
             if (left <= 0) {
                 if (busy(player)) {
-                    left = FADE_OUT + 100; // 稍后再试
+                    left = FADE_OUT + 100;
                 } else {
                     swap(player);
                     requested.remove(id);
@@ -126,7 +114,6 @@ public final class CapeRotator implements ModInitializer {
         }
     }
 
-    /** 通知装了客户端模组的观看者给这名玩家的披风加光效。 */
     private void glint(ServerPlayer player, int ticks) {
         if (!config.glint || player.isInvisible()) return;
         for (ServerPlayer viewer : player.level().players()) {
@@ -139,35 +126,55 @@ public final class CapeRotator implements ModInitializer {
     private void upload(ServerPlayer player, CapeUpload upload) {
         UUID id = player.getUUID();
         long now = System.currentTimeMillis();
-        if (now - lastUpload.getOrDefault(id, 0L) < 20_000) return;
+        if (now - lastUpload.getOrDefault(id, 0L) < 20_000) {
+            uploadResult(player, false, "上传过于频繁，请稍后重试");
+            return;
+        }
         lastUpload.put(id, now);
 
         CapeStore.Look look = CapeStore.decode(upload.value(), upload.signature());
+        if (look == null || look.cape() == null) {
+            uploadResult(player, false, "外观数据无效或没有披风");
+            return;
+        }
         Property property = new Property("textures", upload.value(), upload.signature());
         boolean signed = player.level().getServer().services().servicesKeySet()
                 .keys(ServicesKeyType.PROFILE_PROPERTY).stream()
                 .anyMatch(key -> key.validateProperty(property));
-        // 只接受 Mojang 签名且属于本人的外观
-        if (look == null || !signed
-                || !id.toString().replace("-", "").equals(CapeStore.profileId(upload.value()))) {
-            LOG.warn("拒绝了 {} 上传的外观", player.getGameProfile().name());
+        if (!signed) {
+            uploadResult(player, false, "Mojang 签名验证失败");
+            LOG.warn("拒绝了 {} 上传的无效签名外观", player.getGameProfile().name());
             return;
         }
-        if (store.entry(id).looks.size() < MAX_CAPES) record(player, look);
-    }
-
-    private void record(ServerPlayer player, CapeStore.Look look) {
+        if (!id.toString().replace("-", "").equals(CapeStore.profileId(upload.value()))) {
+            uploadResult(player, false, "披风数据不属于当前登录账号");
+            LOG.warn("拒绝了 {} 上传的其他账号外观", player.getGameProfile().name());
+            return;
+        }
+        boolean alreadyStored = store.entry(id).looks.containsKey(look.cape());
+        if (!alreadyStored && store.entry(id).looks.size() >= MAX_CAPES) {
+            uploadResult(player, false, "已达到服务器保存上限（" + MAX_CAPES + " 款）");
+            return;
+        }
         try {
-            if (store.record(player.getUUID(), look)) {
-                int total = store.entry(player.getUUID()).looks.size();
+            store.record(id, look);
+            uploadResult(player, true, "已保存");
+            if (!alreadyStored) {
+                int total = store.entry(id).looks.size();
                 player.sendSystemMessage(Component.literal("[披风] 已收集新披风，共 " + total + " 款"));
             }
         } catch (IOException e) {
             LOG.error("保存披风记录失败", e);
+            uploadResult(player, false, "服务器保存文件失败，请联系管理员");
         }
     }
 
-    /** 刷新外观会打断这些状态，先不换。 */
+    private void uploadResult(ServerPlayer player, boolean accepted, String message) {
+        if (ServerPlayNetworking.canSend(player, CapeUploadResult.TYPE)) {
+            ServerPlayNetworking.send(player, new CapeUploadResult(accepted, message));
+        }
+    }
+
     private static boolean busy(ServerPlayer p) {
         return !p.isAlive() || p.isPassenger() || p.isVehicle() || p.isSleeping() || p.isSpectator()
                 || p.isFallFlying() || p.containerMenu != p.inventoryMenu;
@@ -177,27 +184,11 @@ public final class CapeRotator implements ModInitializer {
         CapeStore.Look look = store.pick(player.getUUID(), Appearance.current(player), random);
         if (look == null) return false;
         Appearance.apply(player, look, config.vanillaSelfRefresh);
-        fadeIn.put(player.getUUID(), FADE_IN);
         if (config.sound) {
             player.level().playSound(null, player.getX(), player.getY(), player.getZ(),
                     SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 1.0f, 1.2f);
         }
         return true;
-    }
-
-    /** 附魔台符文向背后汇聚，原版客户端也能看到。 */
-    private void effect(ServerPlayer player, int step, int steps) {
-        if (!config.particles || player.isSpectator() || player.isInvisible() || step % 2 != 0) return;
-        double yaw = Math.toRadians(player.getYRot());
-        double x = player.getX() + Math.sin(yaw) * 0.35;
-        double y = player.getY() + 1.0;
-        double z = player.getZ() - Math.cos(yaw) * 0.35;
-        for (int i = 2 + 8 * step / steps; i > 0; i--) {
-            // 数量为 0 时，后三个偏移量表示符文从哪里飞向目标点
-            player.level().sendParticles(ParticleTypes.ENCHANT, x, y + random.nextDouble() * 0.5 - 0.3, z, 0,
-                    random.nextDouble() * 2.4 - 1.2, random.nextDouble() * 1.6 - 0.4,
-                    random.nextDouble() * 2.4 - 1.2, 1.0);
-        }
     }
 
     private int list(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
@@ -235,8 +226,10 @@ public final class CapeRotator implements ModInitializer {
             store.save();
         } catch (IOException e) {
             LOG.error("保存披风记录失败", e);
+            reply(context, "开关状态未能保存，请联系管理员");
+            return 0;
         }
-        reply(context, "自动轮换已" + (entry.enabled ? "开启" : "关闭"));
+        reply(context, "自动轮换已" + (entry.enabled ? "开启" : "关闭") + "（仅影响你自己）");
         return Command.SINGLE_SUCCESS;
     }
 
