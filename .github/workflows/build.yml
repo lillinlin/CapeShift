@@ -1,0 +1,29 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mc: "26.3"
+            range: "26.3.x"
+            api: "0.165.0+26.3"
+          - mc: "26.4.1"
+            range: ">=26.4 <26.5"
+            api: "0.170.1+26.4.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+      - run: gradle build "-Pminecraft_version=${{ matrix.mc }}" "-Pminecraft_range=${{ matrix.range }}" "-Pfabric_api_version=${{ matrix.api }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cape-rotator-${{ matrix.mc }}
+          path: build/libs/*.jar
