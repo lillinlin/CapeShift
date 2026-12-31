@@ -53,8 +53,11 @@ public final class CapeRotator implements ModInitializer {
         PayloadTypeRegistry.clientboundPlay().register(CapeGlint.TYPE, CapeGlint.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(CapeUploadResult.TYPE, CapeUploadResult.CODEC);
         PayloadTypeRegistry.serverboundPlay().register(CapeUpload.TYPE, CapeUpload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(CapeNameSync.TYPE, CapeNameSync.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(CapeUpload.TYPE,
                 (payload, context) -> upload(context.player(), payload));
+        ServerPlayNetworking.registerGlobalReceiver(CapeNameSync.TYPE,
+                (payload, context) -> syncCapeName(context.player(), payload));
         ServerLifecycleEvents.SERVER_STARTING.register(server -> load());
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> join(handler.getPlayer()));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -132,6 +135,14 @@ public final class CapeRotator implements ModInitializer {
             }
         } catch (IOException e) {
             LOG.error("保存披风记录失败", e);
+        }
+    }
+
+    private void syncCapeName(ServerPlayer player, CapeNameSync payload) {
+        try {
+            store.setName(player.getUUID(), payload.cape(), payload.name());
+        } catch (IOException e) {
+            LOG.warn("保存披风名称失败：{}", e.toString());
         }
     }
 
