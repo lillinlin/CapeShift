@@ -38,6 +38,7 @@ public final class CapeRotator implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("caperotator");
     private static final int FADE_OUT = 30;
     private static final int MAX_CAPES = 200;
+    private static final long UPLOAD_COOLDOWN_MILLIS = 2_000;
 
     private final Path dir = FabricLoader.getInstance().getConfigDir().resolve("caperotator");
     private final Random random = new Random();
@@ -126,7 +127,7 @@ public final class CapeRotator implements ModInitializer {
     private void upload(ServerPlayer player, CapeUpload upload) {
         UUID id = player.getUUID();
         long now = System.currentTimeMillis();
-        if (now - lastUpload.getOrDefault(id, 0L) < 20_000) {
+        if (now - lastUpload.getOrDefault(id, 0L) < UPLOAD_COOLDOWN_MILLIS) {
             uploadResult(player, false, "上传过于频繁，请稍后重试");
             return;
         }
