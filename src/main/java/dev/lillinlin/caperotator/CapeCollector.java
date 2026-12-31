@@ -100,6 +100,7 @@ final class CapeCollector {
                 }
                 JsonObject cape = pending.get(index);
                 String capeName = cape.has("alias") ? cape.get("alias").getAsString() : "披风";
+                if (capeName.length() > 128) capeName = capeName.substring(0, 128);
                 say("正在处理 " + (index + 1) + "/" + total + "：" + capeName);
                 setActive(token, cape.get("id").getAsString());
 
@@ -126,6 +127,22 @@ final class CapeCollector {
             restoreNow();
             running = false;
         }
+    }
+
+    private static void syncNames(ClientPacketListener connection, JsonObject profile) {
+        if (!ClientPlayNetworking.canSend(CapeNameSync.TYPE)
+                || !profile.has("capes") || !profile.get("capes").isJsonArray()) return;
+        Minecraft.getInstance().execute(() -> {
+            if (!connected(connection)) return;
+            for (JsonElement element : profile.getAsJsonArray("capes")) {
+                JsonObject cape = element.getAsJsonObject();
+                String url = cape.has("url") ? cape.get("url").getAsString() : null;
+                String name = cape.has("alias") ? cape.get("alias").getAsString() : null;
+                if (url != null && name != null && !name.isBlank()) {
+                    ClientPlayNetworking.send(new CapeNameSync(url, name.substring(0, Math.min(128, name.length()))));
+                }
+            }
+        });
     }
 
     private static CapeStore.Look awaitSignedLook(ClientPacketListener connection, String uuid,
@@ -309,14 +326,7 @@ final class CapeCollector {
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder request) {
-        try {
-            return sendWithRetry(request);
-        } catch (IOException e) {
-            throw new IllegalStateException("无法连接 Mojang 接口", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("收集被中断");
-        }
+        return sendWithRetry(request);
     }
 
     private static String texture(String url) {
