@@ -5,8 +5,11 @@ import com.google.common.collect.Multimap;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
+import dev.lillinlin.caperotator.mixin.ChunkMapAccessor;
 import dev.lillinlin.caperotator.mixin.PlayerAccessor;
+import dev.lillinlin.caperotator.mixin.TrackedEntityInvoker;
 import java.util.List;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
@@ -27,27 +30,53 @@ final class Appearance {
         return null;
     }
 
-    static void apply(ServerPlayer player, CapeStore.Look look) {
+    static void apply(ServerPlayer player, CapeStore.Look look, boolean vanillaSelfRefresh) {
         GameProfile old = player.getGameProfile();
         Multimap<String, Property> properties = LinkedHashMultimap.create(old.properties());
         properties.removeAll("textures");
         properties.put("textures", new Property("textures", look.value(), look.signature()));
         ((PlayerAccessor) player).caperotator$setGameProfile(
                 new GameProfile(old.id(), old.name(), new PropertyMap(properties)));
-        refresh(player);
+        refresh(player, vanillaSelfRefresh);
     }
 
-    private static void refresh(ServerPlayer player) {
+    private static void refresh(ServerPlayer player, boolean vanillaSelfRefresh) {
         ServerLevel level = player.level();
         PlayerList list = level.getServer().getPlayerList();
+        boolean clientMod = ServerPlayNetworking.canSend(player, ClientPresent.TYPE);
+        boolean respawn = !clientMod && vanillaSelfRefresh;
 
-        list.broadcastAll(new ClientboundPlayerInfoRemovePacket(List.of(player.getUUID())));
-        list.broadcastAll(ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(player)));
+        // 没装客户端模组又不重生时，不动本人的玩家信息，避免其客户端状态不同步
+        var remove = new ClientboundPlayerInfoRemovePacket(List.of(player.getUUID()));
+        var add = ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(player));
+        for (ServerPlayer viewer : list.getPlayers()) {
+            if (viewer != player || clientMod || respawn) {
+                viewer.connection.send(remove);
+                viewer.connection.send(add);
+            }
+        }
 
+        // 只让其他人重新生成该实体，本人的区块不受影响
+        Object tracked = ((ChunkMapAccessor) level.getChunkSource().chunkMap)
+                .caperotator$entityMap().get(player.getId());
+        if (tracked != null) {
+            TrackedEntityInvoker entity = (TrackedEntityInvoker) tracked;
+            for (ServerPlayer viewer : level.players()) {
+                if (viewer != player) {
+                    entity.caperotator$removePlayer(viewer);
+                    entity.caperotator$updatePlayer(viewer);
+                }
+            }
+        }
+
+        if (respawn) respawnSelf(player, level, list);
+    }
+
+    /** 原版客户端只有重生才能看到自己的新披风，代价是一次加载画面。 */
+    private static void respawnSelf(ServerPlayer player, ServerLevel level, PlayerList list) {
         // 让玩家自己的客户端重建实体
         player.connection.send(new ClientboundRespawnPacket(
                 player.createCommonSpawnInfo(level), ClientboundRespawnPacket.KEEP_ALL_DATA));
-        // 让其他人重新生成该实体，同时为本人重发区块
         level.getChunkSource().removeEntity(player);
         level.getChunkSource().addEntity(player);
 

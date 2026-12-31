@@ -13,6 +13,7 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.CommandSourceStack;
@@ -44,6 +45,7 @@ public final class CapeRotator implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        PayloadTypeRegistry.clientboundPlay().register(ClientPresent.TYPE, ClientPresent.CODEC);
         ServerLifecycleEvents.SERVER_STARTING.register(server -> load());
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> join(handler.getPlayer()));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -127,7 +129,7 @@ public final class CapeRotator implements ModInitializer {
     private boolean swap(ServerPlayer player) {
         CapeStore.Look look = store.pick(player.getUUID(), Appearance.current(player), random);
         if (look == null) return false;
-        Appearance.apply(player, look);
+        Appearance.apply(player, look, config.vanillaSelfRefresh);
         fadeIn.put(player.getUUID(), FADE_IN);
         if (config.sound) {
             player.level().playSound(null, player.getX(), player.getY(), player.getZ(),
