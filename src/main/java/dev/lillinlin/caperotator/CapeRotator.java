@@ -124,6 +124,17 @@ public final class CapeRotator implements ModInitializer {
         }
     }
 
+    private void record(ServerPlayer player, CapeStore.Look look) {
+        try {
+            if (store.record(player.getUUID(), look)) {
+                int total = store.entry(player.getUUID()).looks.size();
+                player.sendSystemMessage(Component.literal("[披风] 已收集新披风，共 " + total + " 款"));
+            }
+        } catch (IOException e) {
+            LOG.error("保存披风记录失败", e);
+        }
+    }
+
     private void upload(ServerPlayer player, CapeUpload upload) {
         UUID id = player.getUUID();
         long now = System.currentTimeMillis();
